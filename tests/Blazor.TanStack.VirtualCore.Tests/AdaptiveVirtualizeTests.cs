@@ -442,8 +442,8 @@ public class AdaptiveVirtualizeTests
 		using var context = CreateContext();
 		var log = new CapturingLogger();
 		context.Services.AddSingleton<ILogger<AdaptiveVirtualize<string>>>(log);
-		var instance = new FakeJS().Throwing("scrollToIndex", (Exception) Activator.CreateInstance(failure, "scroll failed")!);
-		instance.Hold("scrollToIndex");
+		var instance = new FakeJS().Throwing("scrollToOffset", (Exception) Activator.CreateInstance(failure, "scroll failed")!);
+		instance.Hold("scrollToOffset");
 		var module = new FakeJS().Returning("create", instance);
 		context.Services.AddSingleton<IJSRuntime>(new FakeJS().Returning("import", module));
 		var component = RenderWith(context, ["a"]);
@@ -453,7 +453,7 @@ public class AdaptiveVirtualizeTests
 		Task scroll = null!;
 		await component.InvokeAsync(() => { scroll = component.Instance.ScrollToTop(); });
 		await component.InvokeAsync(async () => await component.Instance.DisposeAsync());
-		instance.Answer("scrollToIndex");
+		instance.Answer("scrollToOffset");
 		await component.InvokeAsync(() => { });
 
 		// Assert
@@ -492,7 +492,7 @@ public class AdaptiveVirtualizeTests
 	{
 		// Arrange
 		using var context = CreateContext();
-		var instance = new FakeJS().Throwing("scrollToIndex", new JSException("scroll failed"));
+		var instance = new FakeJS().Throwing("scrollToOffset", new JSException("scroll failed"));
 		var module = new FakeJS().Returning("create", instance);
 		context.Services.AddSingleton<IJSRuntime>(new FakeJS().Returning("import", module));
 		var component = RenderWith(context, ["a"]);
@@ -503,6 +503,27 @@ public class AdaptiveVirtualizeTests
 		// Assert
 		// Only disposal makes a failure expected; before it, it may be a genuine bug.
 		await Should.ThrowAsync<JSException>(scroll);
+	}
+
+	[Fact]
+	public async Task ScrollToTop_Called_ScrollsTheContainerToOffsetZero()
+	{
+		// Arrange
+		using var context = CreateContext();
+		var instance = new FakeJS();
+		var module = new FakeJS().Returning("create", instance);
+		context.Services.AddSingleton<IJSRuntime>(new FakeJS().Returning("import", module));
+		var component = RenderWith(context, ["a"]);
+
+		// Act
+		await component.InvokeAsync(() => component.Instance.ScrollToTop());
+
+		// Assert
+		// Not to row 0: with content above the list in the same scroller, the first row starts below the top, and a
+		// reset after a new search would hide that content.
+		var scroll = instance.Calls.Single(call => call.Identifier.StartsWith("scrollTo"));
+		scroll.Identifier.ShouldBe("scrollToOffset");
+		scroll.Args.ShouldBe([0d, "start", "instant"]);
 	}
 
 	[Fact]

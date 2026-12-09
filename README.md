@@ -131,7 +131,15 @@ var snapshot = await _virtualize.GetSnapshot();
 var measurements = await _virtualize.TakeSnapshot();
 ```
 
+`ScrollToTop` scrolls the container to offset 0, so content above the list in the same scroller shows too; `ScrollToIndex(0)` goes to the list's first row instead.
+
 These are safe to fire off without awaiting while the component may be going away. Called after disposal they do nothing, and one still in flight when the component is disposed completes without throwing: a query returns its default, and the failure is logged - at Debug when the JS side simply went away.
+
+### Content above the list
+
+A heading, a search field or a group of other rows can sit above the list in the same scroll container. The component measures how far down the list starts, hands that to virtual-core as `ScrollMargin`, and keeps it current as that content changes size, is inserted or is removed, so the rows rendered are the ones in view. A margin changing above the list, or text edited in place directly in the scroll container, is picked up on the next scroll. Set `ScrollMargin` yourself only to override the measurement; it is then never re-measured.
+
+Offsets the API takes or returns - `ScrollToOffset`, `GetOffsetForIndex`, `GetVirtualItemForOffset`, `TakeSnapshot`, `GetSnapshot` - count from the top of the scroll container's content, content above the list included; `GetTotalSize` is the list's own size. `ScrollToIndex` brings a row to the top of the scroll container, so content above the list that stays pinned there (`position: sticky`) covers it: set `ScrollPaddingStart` to that content's height.
 
 ### Two-phase rendering
 

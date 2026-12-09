@@ -9,13 +9,17 @@ public sealed class VirtualItem
     /// <summary>Index into the current item set.</summary>
     public int Index { get; set; }
 
-    /// <summary>Pixel offset of the row's top edge from the start of the scrollable content.</summary>
+    /// <summary>
+    /// Pixel offset of the row's top edge from the start of the scroll container's content, content above the
+    /// list included: an offset <c>ScrollToOffset</c> takes. The placements the component renders rows from
+    /// count from the list's own start instead.
+    /// </summary>
     public double Start { get; set; }
 
     /// <summary>Measured pixel height, or the estimate if this row has not been measured yet.</summary>
     public double Size { get; set; }
 
-    /// <summary>Pixel offset of the row's bottom edge.</summary>
+    /// <summary>Pixel offset of the row's bottom edge, counted as <see cref="Start"/> is.</summary>
     public double End { get; set; }
 
     /// <summary>

@@ -104,8 +104,9 @@ public sealed class VirtualizeOptions
     public double? ScrollPaddingEnd { get; set; }
 
     /// <summary>
-    /// Distance between the scroll container's start and the virtualized region. Set this when other
-    /// content sits above the list inside the same scroller, or every offset is shifted by that much.
+    /// Distance between the scroll container's start and the virtualized region. Leave it unset: the
+    /// component measures where the list starts in its scroll container and keeps that current as content
+    /// above the list changes size. A value set here is used as it is instead, and never re-measured.
     /// </summary>
     [JsonPropertyName("scrollMargin")]
     public double? ScrollMargin { get; set; }

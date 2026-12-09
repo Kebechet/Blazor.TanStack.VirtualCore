@@ -439,12 +439,13 @@ public partial class AdaptiveVirtualize<TItem> : IAsyncDisposable
     }
 
     /// <summary>
-    /// Jumps to the start of the list. Call whenever the item set changes in a way that makes the
-    /// previous offset meaningless, such as a new search query.
+    /// Jumps to the top of the scroll container, so whatever sits above the list in it shows too. Call
+    /// whenever the item set changes in a way that makes the previous offset meaningless, such as a new
+    /// search query. <see cref="ScrollToIndex"/> with index 0 goes to the list's first row instead.
     /// </summary>
     public async Task ScrollToTop()
     {
-        await ScrollToIndex(0, ScrollAlignment.Start, ScrollBehavior.Instant);
+        await ScrollToOffset(0, ScrollAlignment.Start, ScrollBehavior.Instant);
     }
 
     /// <summary>
