@@ -26,8 +26,18 @@
     <PackageIcon>icon.png</PackageIcon>
     <PackageTags>blazor;virtualization;virtual-scroll;tanstack;variable-height;list;performance</PackageTags>
     <!-- First three parts track the bundled @tanstack/virtual-core release; the fourth is this wrapper's own revision. -->
-    <Version>3.19.11</Version>
-    <PackageReleaseNotes>3.19.11: @tanstack/virtual-core 3.19.8 -&gt; 3.19.11, and the three stopgaps it makes redundant are gone.
+    <Version>3.19.11.1</Version>
+    <PackageReleaseNotes>3.19.11.1: a list below other content in its scroll container renders the rows in view, and ScrollToIndex lands on the row.
+
+The component now measures how far into its scroll container the list starts and hands that to virtual-core as scrollMargin, kept current as content above the list changes size, is inserted or is removed. Without it virtual-core picked the rows to render as if the list started at the top of the scroller: under 1300px of other content, the rows rendered were 1300px further down the list than the ones in view, which showed as an empty stretch once the overscan ran out. VirtualizeOptions.ScrollMargin, when set, is used as it is instead.
+
+Behaviour changes, for a list with content above it in the same scroller:
+- ScrollToIndex, GetOffsetForIndex and GetVirtualItemForOffset count that content, so a row is brought to the top of the scroller. They used to fall short by its height. Content above the list that stays pinned (position: sticky) now covers the row brought to the top: set ScrollPaddingStart to its height.
+- ScrollToTop keeps scrolling the container to offset 0, the top of that content, and no longer goes through ScrollToIndex(0), which now scrolls to the first row.
+- With ScrollMargin set, rows are drawn from the list's own start, where they used to be drawn ScrollMargin pixels too low, and ScrollToTop goes to offset 0, where it used to stop at ScrollMargin.
+- Offsets the API takes or returns - ScrollToOffset, GetOffsetForIndex, GetVirtualItemForOffset, TakeSnapshot, GetSnapshot - count from the top of the scroll container's content, content above the list included. GetTotalSize does not include it.
+
+3.19.11: @tanstack/virtual-core 3.19.8 -&gt; 3.19.11, and the three stopgaps it makes redundant are gone.
 
 virtual-core now does itself what this package did in its place: it stops a touch fling before a ScrollToIndex, ScrollToOffset or ScrollToEnd issued during it on Android too, negates the scroll write of a horizontal IsRtl list, and computes GetOffsetForIndex - and the first write of ScrollToIndex - from the current measurements. Behaviour that changes with it: with a classic scrollbar that takes layout space (a touchscreen laptop), a command issued mid-fling now waits for the fling to end, about 150 ms after its last frame, instead of being written at once - and is dropped when the fling moves on after the command, a virtual-core issue described in the README; a ScrollBy issued mid-fling is written at once without stopping the fling, because its target is relative to where the fling is; and under IsRtl in window-scroller mode the write is no longer negated, which matches how virtual-core reads the window's offset. Also from virtual-core: rows that a render inside a ResizeObserver callback mounts are observed from the next frame, and a scroll offset left past the end of a list that just shrank keeps a full rendered range instead of only the last row.
 
