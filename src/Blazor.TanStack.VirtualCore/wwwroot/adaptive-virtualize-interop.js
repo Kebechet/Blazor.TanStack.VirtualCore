@@ -77,8 +77,10 @@ class AdaptiveVirtualizeInstance {
 		this.estimatedItemSize = estimatedItemSize;
 		this.options = compact(options);
 		this.scrollContainer = this.findScrollContainer(rootElement);
+		this.measuredScrollMargin = Math.round(this.measureScrollMargin());
 		this.lastVirtualItems = null;
 		this.lastTotalSize = -1;
+		this.lastScrollMargin = 0;
 		this.suppressNotifications = false;
 		this.pendingNotification = null;
 		this.insideResizeObserver = false;
@@ -104,10 +106,30 @@ class AdaptiveVirtualizeInstance {
 		this.containerObserver = typeof ResizeObserver === 'function'
 			? new ResizeObserver(() => {
 				this.markInsideResizeObserver();
+				const isScrollMarginChanged = this.refreshScrollMargin();
 				this.virtualizer._willUpdate();
+				if (isScrollMarginChanged) {
+					this.notifyChange();
+				}
 			})
 			: null;
 		this.containerObserver?.observe(rootElement);
+		this.elementsObservedAbove = new Set();
+		this.scrollMarginFrame = 0;
+		this.contentAboveObserver = typeof MutationObserver === 'function'
+			? new MutationObserver(records => {
+				for (const record of records) {
+					for (const removedNode of record.removedNodes) {
+						if (this.elementsObservedAbove.delete(removedNode)) {
+							this.containerObserver?.unobserve(removedNode);
+						}
+					}
+				}
+				this.observeContentAbove();
+				this.scheduleScrollMarginRefresh();
+			})
+			: null;
+		this.observeContentAbove();
 
 		// A .NET render can still be carrying placements older than the ones syncRenderedRows has
 		// already applied, and writing them would move the rows back until the next round trip. The
@@ -148,11 +170,13 @@ class AdaptiveVirtualizeInstance {
 			followOnAppend,
 			laneAssignmentMode,
 			anchorTo,
+			scrollMargin,
 			...passThrough
 		} = this.options;
 
 		const resolved = {
 			...passThrough,
+			scrollMargin: Number.isFinite(scrollMargin) ? scrollMargin : this.measuredScrollMargin,
 			count: this.itemKeys.length,
 			estimateSize: (index) => this.itemSizes[index] ?? this.estimatedItemSize,
 			getItemKey: (index) => this.itemKeys[index] ?? String(index),
@@ -190,14 +214,21 @@ class AdaptiveVirtualizeInstance {
 			onChange: () => this.notifyChange(),
 		};
 
+		// The scroll margin is re-measured before virtual-core takes each scroll offset, so the rows it picks for
+		// that offset are the ones in view even when content above the list changed size since the last one.
+		const observeOffsetWithScrollMargin = observe => (instance, callback) => observe(instance, (...offsetArguments) => {
+			this.refreshScrollMargin();
+			callback(...offsetArguments);
+		});
+
 		if (this.isWindowScroller) {
 			resolved.getScrollElement = () => globalThis;
-			resolved.observeElementOffset = observeWindowOffset;
+			resolved.observeElementOffset = observeOffsetWithScrollMargin(observeWindowOffset);
 			resolved.observeElementRect = observeWindowRect;
 			resolved.scrollToFn = windowScroll;
 		} else {
 			resolved.getScrollElement = () => this.scrollContainer;
-			resolved.observeElementOffset = observeElementOffset;
+			resolved.observeElementOffset = observeOffsetWithScrollMargin(observeElementOffset);
 			resolved.observeElementRect = (instance, callback) => observeElementRect(instance, rect => {
 				this.markInsideResizeObserver();
 				callback(rect);
@@ -303,9 +334,117 @@ class AdaptiveVirtualizeInstance {
 		return document.scrollingElement || document.documentElement;
 	}
 
+	/**
+	 * How far into its scroll container the list starts, along the scroll axis and from where reading starts:
+	 * what virtual-core takes as scrollMargin and subtracts from the scroll offset to pick the rows in view. Content
+	 * above the list in the same scroller puts it there - a heading, a search field, a group of other rows - and
+	 * left at 0 the rows picked are that much further down the list than the ones in view, which then show as an
+	 * empty stretch. Measured rather than asked for, because the caller never sees which container this instance
+	 * scrolls in, and content above the list changes size as it pleases.
+	 */
+	measureScrollMargin() {
+		const { horizontal, isRtl } = this.options;
+		const container = this.scrollContainer;
+		const rootRect = this.rootElement.getBoundingClientRect();
+
+		// The document's own scroller moves with what it scrolls, so its rect is no fixed edge to measure from. A body
+		// that scrolls itself, inside a pinned html, is an element scroller like any other.
+		if (this.isWindowScroller || container === document.scrollingElement) {
+			if (!horizontal) {
+				return rootRect.top + window.scrollY;
+			}
+
+			return isRtl
+				? document.documentElement.clientWidth - rootRect.right - window.scrollX
+				: rootRect.left + window.scrollX;
+		}
+
+		const containerRect = container.getBoundingClientRect();
+		if (!horizontal) {
+			return rootRect.top - containerRect.top - container.clientTop + container.scrollTop;
+		}
+
+		// Under RTL reading starts at the right edge, and scrollLeft runs from 0 down into negative values.
+		return isRtl
+			? containerRect.left + container.clientLeft + container.clientWidth - rootRect.right - container.scrollLeft
+			: rootRect.left - containerRect.left - container.clientLeft + container.scrollLeft;
+	}
+
+	/**
+	 * Measures the scroll margin again and hands a change to virtual-core, unless the options set one. Returns
+	 * whether it changed: that moves every row's place in the scroll container, and with it the rows in view.
+	 */
+	refreshScrollMargin() {
+		if (Number.isFinite(this.options.scrollMargin)) {
+			return false;
+		}
+
+		// Moves of under a pixel are left alone: a margin near a half pixel would otherwise round to the next whole
+		// value and back from one read to the next, and every change recomputes each row's place.
+		const measuredScrollMargin = this.measureScrollMargin();
+		if (Math.abs(measuredScrollMargin - this.virtualizer.options.scrollMargin) < 1) {
+			return false;
+		}
+
+		const scrollMargin = Math.round(measuredScrollMargin);
+		this.measuredScrollMargin = scrollMargin;
+		this.virtualizer.setOptions({ ...this.virtualizer.options, scrollMargin });
+		return true;
+	}
+
+	/**
+	 * Content above the list changing size moves the list within its scroll container without resizing the list
+	 * itself, and with no scroll event either. Watched for it: the list's ancestors up to the scroller, which grow
+	 * and shrink with what they hold, and at each of those levels the elements before it, whose parent may keep
+	 * its size - the scroller always does. Called again whenever elements are added or removed at those levels,
+	 * so an element inserted above the list is watched too. Their border boxes are watched, so padding and borders
+	 * count; a margin changing, or text edited in place directly in the scroller, is only noticed on the next scroll.
+	 */
+	observeContentAbove() {
+		if (!this.containerObserver) {
+			return;
+		}
+
+		const observe = element => {
+			if (!this.elementsObservedAbove.has(element)) {
+				this.elementsObservedAbove.add(element);
+				this.containerObserver.observe(element, { box: 'border-box' });
+			}
+		};
+		for (let element = this.rootElement; element.parentElement && element !== this.scrollContainer; element = element.parentElement) {
+			if (element !== this.rootElement) {
+				observe(element);
+			}
+			for (let sibling = element.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+				observe(sibling);
+			}
+			this.contentAboveObserver?.observe(element.parentElement, { childList: true });
+		}
+	}
+
+	/**
+	 * Re-measures the scroll margin on the next frame, once for any number of calls before it. For DOM changes, which
+	 * can come several to a render: a layout read straight after each would force a layout per change.
+	 */
+	scheduleScrollMarginRefresh() {
+		if (this.scrollMarginFrame) {
+			return;
+		}
+
+		this.scrollMarginFrame = requestAnimationFrame(() => {
+			this.scrollMarginFrame = 0;
+			const isScrollMarginChanged = this.refreshScrollMargin();
+			if (isScrollMarginChanged) {
+				this.notifyChange();
+			}
+		});
+	}
+
 	setOptions(newOptions) {
 		this.options = compact(newOptions);
 		this.virtualizer.setOptions(this.buildVirtualizerOptions());
+		// The last measurement may be for an axis or a direction the new options no longer use.
+		this.refreshScrollMargin();
 		// _willUpdate is the ONLY place virtual-core resolves getScrollElement() and attaches its
 		// rect and offset observers, and it early-returns unless the element identity changed.
 		// Upstream's own framework adapters call it on every render; calling it once at construction
@@ -358,15 +497,22 @@ class AdaptiveVirtualizeInstance {
 
 		const virtualItems = this.virtualizer.getVirtualItems();
 		const totalSize = this.virtualizer.getTotalSize();
+		// virtual-core places rows within the scroll container, the render within the list.
+		const { scrollMargin } = this.virtualizer.options;
 
-		if (totalSize === this.lastTotalSize && this.areVirtualItemsEqual(virtualItems, this.lastVirtualItems)) {
+		if (totalSize === this.lastTotalSize &&
+			this.areVirtualItemsEqual(virtualItems, scrollMargin, this.lastVirtualItems, this.lastScrollMargin)) {
 			return;
 		}
 
 		this.lastVirtualItems = virtualItems;
 		this.lastTotalSize = totalSize;
+		this.lastScrollMargin = scrollMargin;
 
-		this.dotNetRef.invokeMethodAsync('OnVirtualItemsChanged', virtualItems.map(toPayload), totalSize);
+		this.dotNetRef.invokeMethodAsync(
+			'OnVirtualItemsChanged',
+			virtualItems.map(virtualItem => toPayload(virtualItem, scrollMargin)),
+			totalSize);
 	}
 
 	/**
@@ -386,7 +532,7 @@ class AdaptiveVirtualizeInstance {
 	 * from inside the callback would.
 	 */
 	syncRenderedRows() {
-		const { horizontal, isRtl } = this.virtualizer.options;
+		const { horizontal, isRtl, scrollMargin } = this.virtualizer.options;
 		const lanes = Math.max(this.virtualizer.options.lanes ?? 1, 1);
 		const measurements = this.virtualizer.getMeasurements();
 
@@ -397,7 +543,7 @@ class AdaptiveVirtualizeInstance {
 				continue;
 			}
 
-			const start = toCssNumber(measurement.start);
+			const start = toCssNumber(measurement.start - scrollMargin);
 			const transform = horizontal
 				? `translateX(${isRtl ? '-' : ''}${start}px)`
 				: `translateY(${start}px)`;
@@ -437,8 +583,12 @@ class AdaptiveVirtualizeInstance {
 			: -1;
 	}
 
-	areVirtualItemsEqual(a, b) {
-		if (a === b) return true;
+	/**
+	 * Compares the placements within the list, which is what .NET renders from: a change of the scroll margin alone
+	 * moves every start in the scroll container and none in the list.
+	 */
+	areVirtualItemsEqual(a, aScrollMargin, b, bScrollMargin) {
+		if (a === b && aScrollMargin === bScrollMargin) return true;
 		if (!a || !b) return false;
 		if (a.length !== b.length) return false;
 		for (let i = 0; i < a.length; i++) {
@@ -448,7 +598,7 @@ class AdaptiveVirtualizeInstance {
 			// the render loop skips the slot on the key mismatch until some later scroll happens to
 			// produce different geometry. Lane matters for the same reason under multi-lane layouts.
 			if (a[i].index !== b[i].index ||
-				a[i].start !== b[i].start ||
+				a[i].start - aScrollMargin !== b[i].start - bScrollMargin ||
 				a[i].size !== b[i].size ||
 				a[i].lane !== b[i].lane ||
 				a[i].key !== b[i].key) {
@@ -756,7 +906,7 @@ class AdaptiveVirtualizeInstance {
 		// measurementsCache is the array shape initialMeasurementsCache expects back, so a snapshot
 		// taken here can be handed straight to a later mount.
 		const measurements = this.refreshMeasurements() ?? [];
-		return measurements.map(toPayload);
+		return measurements.map(measurement => toPayload(measurement));
 	}
 
 	/**
@@ -775,6 +925,9 @@ class AdaptiveVirtualizeInstance {
 	dispose() {
 		this.containerObserver?.disconnect();
 		this.rowObserver?.disconnect();
+		this.contentAboveObserver?.disconnect();
+		this.elementsObservedAbove.clear();
+		cancelAnimationFrame(this.scrollMarginFrame);
 		clearTimeout(this.pendingNotification);
 		if (this.cleanupMount) {
 			try {
@@ -790,13 +943,16 @@ class AdaptiveVirtualizeInstance {
 	}
 }
 
-/** virtual-core keys can be number | string | bigint; .NET always reads them as string. */
-function toPayload(virtualItem) {
+/**
+ * virtual-core keys can be number | string | bigint; .NET always reads them as string. offset is subtracted from
+ * the start and the end: the scroll margin, for a placement within the list rather than within the scroll container.
+ */
+function toPayload(virtualItem, offset = 0) {
 	return {
 		index: virtualItem.index,
-		start: virtualItem.start,
+		start: virtualItem.start - offset,
 		size: virtualItem.size,
-		end: virtualItem.end,
+		end: virtualItem.end - offset,
 		lane: virtualItem.lane ?? 0,
 		key: String(virtualItem.key),
 	};
