@@ -26,8 +26,12 @@
     <PackageIcon>icon.png</PackageIcon>
     <PackageTags>blazor;virtualization;virtual-scroll;tanstack;variable-height;list;performance</PackageTags>
     <!-- First three parts track the bundled @tanstack/virtual-core release; the fourth is this wrapper's own revision. -->
-    <Version>3.19.11.1</Version>
-    <PackageReleaseNotes>3.19.11.1: a list below other content in its scroll container renders the rows in view, and ScrollToIndex lands on the row.
+    <Version>3.19.11.2</Version>
+    <PackageReleaseNotes>3.19.11.2: rows stay where they are while virtual-core holds a scroll correction, on iOS during a touch or its momentum.
+
+When a row above the viewport is measured at a size other than its estimate, virtual-core corrects the scroll position so the content in view does not move. On iOS it cannot write that correction during a touch or its momentum, nor while the list rubber-bands past an edge, so it holds it and shifts the items it hands out by it until the touch ends. The JS that moves rendered rows placed them from the unshifted measurements: the content jumped under the finger by the held amount, then back once the touch ended. Rows are now placed where virtual-core's items are.
+
+3.19.11.1: a list below other content in its scroll container renders the rows in view, and ScrollToIndex lands on the row.
 
 The component now measures how far into its scroll container the list starts and hands that to virtual-core as scrollMargin, kept current as content above the list changes size, is inserted or is removed. Without it virtual-core picked the rows to render as if the list started at the top of the scroller: under 1300px of other content, the rows rendered were 1300px further down the list than the ones in view, which showed as an empty stretch once the overscan ran out. VirtualizeOptions.ScrollMargin, when set, is used as it is instead.
 
