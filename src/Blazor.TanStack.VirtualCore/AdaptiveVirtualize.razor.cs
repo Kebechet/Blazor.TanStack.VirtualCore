@@ -389,9 +389,10 @@ public partial class AdaptiveVirtualize<TItem> : IAsyncDisposable
     /// <summary>
     /// Tells the virtualizer one item's size may change without its key changing - a group row
     /// toggling between collapsed and expanded is the usual case. A rendered item is measured as it is
-    /// rendered now and again as soon as its content changes. An item that is not rendered, and any
-    /// item under <see cref="VirtualizeOptions.UseCachedMeasurements"/>, which never reads a rendered
-    /// size, falls back to the estimate for its key until it is measured.
+    /// rendered now and again as soon as its content changes. An item that is not rendered keeps its
+    /// last measured size until it is rendered again and measured, so the items in view do not move.
+    /// Under <see cref="VirtualizeOptions.UseCachedMeasurements"/>, which never reads a rendered size,
+    /// any item falls back to the estimate for its key until it is measured.
     /// </summary>
     /// <remarks>Has no direct upstream equivalent.</remarks>
     public async Task InvalidateItemSize(string key)
