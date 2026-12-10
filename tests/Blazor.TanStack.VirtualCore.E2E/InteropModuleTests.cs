@@ -1,3 +1,4 @@
+using Microsoft.Playwright;
 using System.Text.Json.Serialization;
 using Xunit;
 
@@ -718,6 +719,115 @@ public sealed class InteropModuleTests
         _fixture.AssertNoJsErrors();
     }
 
+    /// <summary>
+    /// iOS cannot take a scroll write during a touch or its momentum, so virtual-core holds the correction and shifts
+    /// getVirtualItems() and getTotalSize() by it until the touch ends. Rows placed from the unshifted measurements
+    /// moved under the finger by the held amount and snapped back when the write landed.
+    /// </summary>
+    [Fact]
+    public async Task SyncRenderedRows_WhileAnIosTouchHoldsAScrollCorrection_KeepsTheRowsWhereTheyAre()
+    {
+        // Arrange
+        // virtual-core tells iOS by the user agent and caches the answer for the page, so the test needs a page of its own.
+        var page = await _fixture.Browser.NewPageAsync(new BrowserNewPageOptions
+        {
+            UserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.2 Mobile/15E148 Safari/604.1",
+            ViewportSize = new ViewportSize { Width = 400, Height = 800 }
+        });
+        var jsErrors = new List<string>();
+        page.PageError += (_, error) => jsErrors.Add(error);
+
+        try
+        {
+            await page.GotoAsync($"{_fixture.BaseUrl}/iframe.html?viewMode=story&id={_story}");
+            await page.WaitForFunctionAsync("() => document.querySelectorAll('[data-index]').length > 0");
+
+            // Act
+            var sample = await page.EvaluateAsync<HeldCorrectionSample>(
+                @"async () => {
+                    const moduleUrl = new URL('_content/Kebechet.Blazor.TanStack.VirtualCore/adaptive-virtualize-interop.js', document.baseURI);
+                    const { create } = await import(moduleUrl.href);
+                    const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+                    const viewport = document.createElement('div');
+                    viewport.style.cssText = 'overflow:auto;width:300px;height:200px;';
+                    const root = document.createElement('div');
+                    root.style.position = 'relative';
+                    viewport.appendChild(root);
+                    document.body.appendChild(viewport);
+
+                    // A .NET stand-in that renders the rows it is handed a task later, placed where the payload says,
+                    // then measures them, as AdaptiveVirtualize does. Row 15 is 200px tall, the rest match the estimate.
+                    let instance;
+                    const render = (items, totalSize) => {
+                        root.style.height = `${totalSize}px`;
+                        const keys = new Set(items.map(item => item.key));
+                        for (const row of [...root.children]) {
+                            if (!keys.has(row.getAttribute('data-key'))) {
+                                row.remove();
+                            }
+                        }
+                        for (const item of items) {
+                            let row = root.querySelector(`[data-key='${item.key}']`);
+                            if (!row) {
+                                row = document.createElement('div');
+                                row.setAttribute('data-key', item.key);
+                                row.style.cssText = `position:absolute;top:0;left:0;width:100%;height:${item.index === 15 ? 200 : 50}px;`;
+                                root.appendChild(row);
+                            }
+                            row.setAttribute('data-index', String(item.index));
+                            row.style.transform = `translateY(${item.start}px)`;
+                        }
+                        instance.measureRenderedRows();
+                    };
+                    const dotNetRef = {
+                        invokeMethodAsync: (method, items, totalSize) => {
+                            setTimeout(() => render(items, totalSize), 0);
+                            return Promise.resolve();
+                        },
+                    };
+                    const keys = Array.from({ length: 100 }, (_, index) => `row-${index}`);
+                    instance = create(root, dotNetRef, keys, keys.map(() => 50), 50, {});
+                    await delay(100);
+                    viewport.scrollTop = 1000;
+                    await delay(100);
+
+                    // The finger drags the list back until row 15 renders as the overscan row above the viewport.
+                    // Its first measurement asks for a 150px correction the touch does not let virtual-core write.
+                    const offsetOfRow16 = () => root.querySelector(`[data-key='row-16']`).getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+                    viewport.dispatchEvent(new TouchEvent('touchstart', { bubbles: true }));
+                    viewport.scrollTop = 800;
+                    await delay(150);
+                    const result = {
+                        isRow15Rendered: root.querySelector(`[data-key='row-15']`) !== null,
+                        scrollTopDuringTouch: viewport.scrollTop,
+                        row16OffsetDuringTouch: offsetOfRow16(),
+                    };
+
+                    viewport.dispatchEvent(new TouchEvent('touchend', { bubbles: true }));
+                    await delay(500);
+                    result.scrollTopAfterTouch = viewport.scrollTop;
+                    result.row16OffsetAfterTouch = offsetOfRow16();
+
+                    instance.dispose();
+                    viewport.remove();
+                    return result;
+                }");
+
+            // Assert
+            Assert.True(sample.IsRow15Rendered);
+            Assert.Equal(800, sample.ScrollTopDuringTouch);
+            Assert.Equal(0, sample.Row16OffsetDuringTouch, 0.5);
+            Assert.Equal(950, sample.ScrollTopAfterTouch);
+            Assert.Equal(0, sample.Row16OffsetAfterTouch, 0.5);
+            Assert.Empty(jsErrors);
+        }
+        finally
+        {
+            await page.CloseAsync();
+        }
+    }
+
     [Fact]
     public async Task SetItems_ReorderedSubsetThenTheFullListAgain_KeepsTheSizesMeasuredForKeysThatStayed()
     {
@@ -966,6 +1076,24 @@ public sealed class InteropModuleTests
 
         [JsonPropertyName("scrollTopAfterwards")]
         public double ScrollTopAfterwards { get; set; }
+    }
+
+    private sealed class HeldCorrectionSample
+    {
+        [JsonPropertyName("isRow15Rendered")]
+        public bool IsRow15Rendered { get; set; }
+
+        [JsonPropertyName("scrollTopDuringTouch")]
+        public double ScrollTopDuringTouch { get; set; }
+
+        [JsonPropertyName("row16OffsetDuringTouch")]
+        public double Row16OffsetDuringTouch { get; set; }
+
+        [JsonPropertyName("scrollTopAfterTouch")]
+        public double ScrollTopAfterTouch { get; set; }
+
+        [JsonPropertyName("row16OffsetAfterTouch")]
+        public double Row16OffsetAfterTouch { get; set; }
     }
 
     private sealed class RangeSample

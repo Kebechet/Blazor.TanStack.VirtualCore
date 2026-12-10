@@ -535,6 +535,14 @@ class AdaptiveVirtualizeInstance {
 		const { horizontal, isRtl, scrollMargin } = this.virtualizer.options;
 		const lanes = Math.max(this.virtualizer.options.lanes ?? 1, 1);
 		const measurements = this.virtualizer.getMeasurements();
+		// While virtual-core holds a scroll correction the element cannot take yet (an iOS touch or its momentum, or a
+		// bounce past an edge), it shifts getVirtualItems() and getTotalSize() by it so the rows on screen stay put, and
+		// writes it once the element can. The measurements keep the layout positions. Every item is shifted by the same
+		// amount, so the first one tells it.
+		const [firstVirtualItem] = this.virtualizer.getVirtualItems();
+		const heldCorrection = firstVirtualItem
+			? measurements[firstVirtualItem.index].start - firstVirtualItem.start
+			: 0;
 
 		for (const row of this.rootElement.children) {
 			const index = this.indexOfCurrentRow(row);
@@ -543,7 +551,7 @@ class AdaptiveVirtualizeInstance {
 				continue;
 			}
 
-			const start = toCssNumber(measurement.start - scrollMargin);
+			const start = toCssNumber(measurement.start - heldCorrection - scrollMargin);
 			const transform = horizontal
 				? `translateX(${isRtl ? '-' : ''}${start}px)`
 				: `translateY(${start}px)`;
