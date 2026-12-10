@@ -69,6 +69,87 @@ public sealed class InteropModuleTests
             return list;
         };";
 
+    /// <summary>
+    /// Appended to <see cref="_mountScript"/> by tests that scroll rows out of the range and back.
+    /// <c>mountRendered</c> renders rows the way AdaptiveVirtualize does: one task after each notification, keyed
+    /// elements kept, new ones inserted in order, rows out of the range removed, and <c>measureRenderedRows</c> called
+    /// after a render whose range changed. Each row is as tall as <c>list.heights</c> says.
+    /// </summary>
+    private const string _renderedRowsScript = @"
+        const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const settle = async () => {
+            for (let frame = 0; frame < 3; frame++) { await nextFrame(); }
+            await delay(30);
+            for (let frame = 0; frame < 3; frame++) { await nextFrame(); }
+        };
+        const mountRendered = heights => {
+            const viewport = document.createElement('div');
+            viewport.style.cssText = 'overflow:auto;width:300px;height:200px;';
+            const root = document.createElement('div');
+            root.style.position = 'relative';
+            viewport.appendChild(root);
+            document.body.appendChild(viewport);
+            const list = { viewport, root, heights: [...heights], rowsByKey: new Map(), range: '', mountedKeys: [] };
+            const render = (items, totalSize) => {
+                list.root.style.height = `${totalSize}px`;
+                const keys = new Set(items.map(item => item.key));
+                for (const [key, row] of list.rowsByKey) {
+                    if (!keys.has(key)) {
+                        row.remove();
+                        list.rowsByKey.delete(key);
+                    }
+                }
+                let nextRow = null;
+                for (const item of [...items].reverse()) {
+                    let row = list.rowsByKey.get(item.key);
+                    if (!row) {
+                        row = document.createElement('div');
+                        row.setAttribute('data-key', item.key);
+                        row.style.cssText = 'position:absolute;top:0;left:0;width:100%;';
+                        list.rowsByKey.set(item.key, row);
+                        list.root.insertBefore(row, nextRow);
+                        list.mountedKeys.push(item.key);
+                    }
+                    row.setAttribute('data-index', String(item.index));
+                    row.style.height = `${list.heights[item.index]}px`;
+                    row.style.transform = `translateY(${item.start}px)`;
+                    nextRow = row;
+                }
+                const range = items.length > 0 ? `${items[0].index}-${items[items.length - 1].index}` : '';
+                if (range !== list.range) {
+                    list.range = range;
+                    list.instance.measureRenderedRows();
+                }
+            };
+            const dotNetRef = {
+                invokeMethodAsync: (method, items, totalSize) => {
+                    if (method === 'OnVirtualItemsChanged') {
+                        setTimeout(() => render(items, totalSize), 0);
+                    }
+                    return Promise.resolve();
+                },
+            };
+            const keys = heights.map((_, index) => `row-${index}`);
+            list.instance = create(root, dotNetRef, keys, keys.map(() => 50), 50, {});
+            return list;
+        };
+        const offsetOf = (list, key) => {
+            const row = list.rowsByKey.get(key);
+            return row ? Math.round(row.getBoundingClientRect().top - list.viewport.getBoundingClientRect().top) : null;
+        };
+        const scrollTo = async (list, target) => {
+            const step = target > list.viewport.scrollTop ? 150 : -150;
+            while (Math.abs(target - list.viewport.scrollTop) > 150) {
+                list.viewport.scrollTop += step;
+                await nextFrame();
+                await delay(0);
+            }
+            list.viewport.scrollTop = target;
+            await nextFrame();
+            await delay(0);
+        };
+        const startOf = (list, index) => list.instance.virtualizer.getMeasurements()[index].start;";
+
     private readonly DemoFixture _fixture;
 
     public InteropModuleTests(DemoFixture fixture)
@@ -828,6 +909,117 @@ public sealed class InteropModuleTests
         }
     }
 
+    /// <summary>
+    /// virtual-core takes the first ResizeObserver report of a node it sees for the first time under a key it holds a
+    /// size for as a first measurement, which is what corrects a row that changed size while it was out of the range.
+    /// A row measured before was not registered again when it was rendered again, only once InvalidateItemSize read it
+    /// on a tap, so the growth the tap caused counted as that first measurement: a row spanning the top of the
+    /// viewport pulled the content in view by its growth.
+    /// </summary>
+    [Fact]
+    public async Task MeasureRenderedRows_RowRenderedAgainThenGrownByATap_KeepsTheContentInPlace()
+    {
+        // Arrange
+        await _fixture.NavigateToStoryAsync(_story);
+
+        // Act
+        var sample = await _fixture.Page.EvaluateAsync<RowRenderedAgainSample>(
+            "async () => {" + _mountScript + _renderedRowsScript + @"
+                const heights = Array.from({ length: 100 }, () => 50);
+                heights[10] = 100;
+                const list = mountRendered(heights);
+                await settle();
+                await scrollTo(list, 450);
+                await settle();
+                await scrollTo(list, 2500);
+                await settle();
+                list.mountedKeys.length = 0;
+                await scrollTo(list, startOf(list, 10) + 20);
+                await settle();
+                await delay(100);
+
+                // A tap on row 10, whose top is 20px above the viewport: InvalidateItemSize, then the render that grows it.
+                const sample = {
+                    isRow10RenderedAgain: list.mountedKeys.includes('row-10'),
+                    row10OffsetBefore: offsetOf(list, 'row-10'),
+                };
+                list.instance.invalidateItemSize('row-10');
+                list.heights[10] = 250;
+                list.rowsByKey.get('row-10').style.height = '250px';
+                await settle();
+                await delay(200);
+                sample.row10OffsetAfter = offsetOf(list, 'row-10');
+
+                list.instance.dispose();
+                list.viewport.remove();
+                return sample;
+            }");
+
+        // Assert
+        Assert.True(sample.IsRow10RenderedAgain);
+        Assert.Equal(-20, sample.Row10OffsetBefore);
+        Assert.Equal(-20, sample.Row10OffsetAfter);
+        _fixture.AssertNoJsErrors();
+    }
+
+    /// <summary>
+    /// A row that changes size while it is out of the range keeps the size it was last measured at, through the
+    /// item-set change that follows InvalidateItemSize, so the rows in view do not move. Dropping it moved them by the
+    /// difference to the estimate, with no correction. The new size is measured once the row is rendered again, and
+    /// virtual-core corrects the scroll position for it above the viewport, also while scrolling back.
+    /// </summary>
+    [Fact]
+    public async Task InvalidateItemSize_RowOutOfTheRangeThenScrolledBackIntoView_KeepsTheContentInPlace()
+    {
+        // Arrange
+        await _fixture.NavigateToStoryAsync(_story);
+
+        // Act
+        var sample = await _fixture.Page.EvaluateAsync<RowOutOfTheRangeSample>(
+            "async () => {" + _mountScript + _renderedRowsScript + @"
+                const heights = Array.from({ length: 100 }, () => 50);
+                heights[10] = 60;
+                const list = mountRendered(heights);
+                await settle();
+                await scrollTo(list, 450);
+                await settle();
+                await scrollTo(list, 2500);
+                await settle();
+
+                // Row 10, out of the range, changes to 200px: InvalidateItemSize, then the item set again, as the
+                // component sends it.
+                const topRowKey = [...list.rowsByKey.keys()]
+                    .filter(key => offsetOf(list, key) >= 0)
+                    .sort((a, b) => offsetOf(list, a) - offsetOf(list, b))[0];
+                const topRowOffsetBefore = offsetOf(list, topRowKey);
+                list.heights[10] = 200;
+                list.instance.invalidateItemSize('row-10');
+                list.instance.setItems(null, [], [], false);
+                await settle();
+                const sample = { contentShiftAtInvalidate: offsetOf(list, topRowKey) - topRowOffsetBefore };
+
+                // Scrolled back until row 10 is the overscan row above the viewport, with row 11 at the top.
+                list.mountedKeys.length = 0;
+                await scrollTo(list, startOf(list, 11));
+                await settle();
+                await delay(200);
+                sample.isRow10RenderedAgain = list.mountedKeys.includes('row-10');
+                sample.row10Size = list.instance.virtualizer.getMeasurements()[10].size;
+                sample.row11Offset = offsetOf(list, 'row-11');
+
+                list.instance.dispose();
+                list.viewport.remove();
+                return sample;
+            }");
+
+        // Assert
+        Assert.Equal(0, sample.ContentShiftAtInvalidate);
+        Assert.True(sample.IsRow10RenderedAgain);
+        Assert.Equal(200, sample.Row10Size);
+        Assert.Equal(0, sample.Row11Offset);
+        _fixture.AssertNoJsErrors();
+    }
+
     [Fact]
     public async Task SetItems_ReorderedSubsetThenTheFullListAgain_KeepsTheSizesMeasuredForKeysThatStayed()
     {
@@ -924,12 +1116,20 @@ public sealed class InteropModuleTests
                 await nextFrame();
                 await nextFrame();
 
-                // invalidateItemSize evicts a measurement without notifying at all.
-                list.instance.invalidateItemSize('row-0');
-                const afterInvalidation = sizes();
-
                 list.instance.dispose();
                 list.viewport.remove();
+
+                // Under useCachedMeasurements invalidateItemSize drops a size without notifying at all.
+                const cachedList = mount(20, { useCachedMeasurements: true });
+                cachedList.root.style.height = '2000px';
+                await nextFrame();
+                await nextFrame();
+                cachedList.instance.resizeItem(0, 80);
+                cachedList.instance.invalidateItemSize('row-0');
+                const afterInvalidation = cachedList.instance.takeSnapshot().slice(0, 3).map(x => x.size);
+
+                cachedList.instance.dispose();
+                cachedList.viewport.remove();
                 return [insideObserver, afterInvalidation];
             }");
 
@@ -937,7 +1137,7 @@ public sealed class InteropModuleTests
         // The snapshot exists to be restored on a later mount, which would then place rows by sizes
         // this list had already stopped using.
         Assert.Equal([80, 90, 60], samples[0]);
-        Assert.Equal([50, 90, 60], samples[1]);
+        Assert.Equal([50, 50, 50], samples[1]);
         _fixture.AssertNoJsErrors();
     }
 
@@ -963,17 +1163,26 @@ public sealed class InteropModuleTests
                 await nextFrame();
                 await nextFrame();
 
-                list.instance.invalidateItemSize('row-0');
-                const afterInvalidation = offsetOfRow3();
-
                 list.instance.dispose();
                 list.viewport.remove();
+
+                // Under useCachedMeasurements invalidateItemSize drops a size without notifying at all.
+                const cachedList = mount(20, { useCachedMeasurements: true });
+                cachedList.root.style.height = '2000px';
+                await nextFrame();
+                await nextFrame();
+                cachedList.instance.resizeItem(0, 80);
+                cachedList.instance.invalidateItemSize('row-0');
+                const afterInvalidation = cachedList.instance.getOffsetForIndex(3, 'start');
+
+                cachedList.instance.dispose();
+                cachedList.viewport.remove();
                 return [insideObserver, afterInvalidation];
             }");
 
         // Assert
-        // Rows 0-2 at 80 + 90 + 60, then with row 0 back at its 50px estimate.
-        Assert.Equal([230, 200], offsets);
+        // Rows 0-2 at 80 + 90 + 60; then, in a list of 50px rows, row 0 back at its estimate from 80px.
+        Assert.Equal([230, 150], offsets);
         _fixture.AssertNoJsErrors();
     }
 
@@ -986,9 +1195,16 @@ public sealed class InteropModuleTests
         // Act
         var scrollTops = await _fixture.Page.EvaluateAsync<double[]>(
             "async () => {" + _mountScript + _measuredRowsScript + @"
-                const list = await mountMeasured(40, {});
+                // Under useCachedMeasurements invalidateItemSize drops a size, the one mode in which it still does.
+                const list = mount(40, { useCachedMeasurements: true });
+                list.root.style.height = '2000px';
+                await nextFrame();
+                await nextFrame();
+                list.instance.resizeItem(0, 80);
+                list.instance.resizeItem(1, 30);
+                list.instance.resizeItem(2, 60);
 
-                // Evicting row 0's 80px measurement moves row 10 from 520 up to 490.
+                // Dropping row 0's 80px measurement moves row 10 from 520 up to 490.
                 list.instance.invalidateItemSize('row-0');
                 list.instance.scrollToIndex(10, 'start', 'auto');
                 const firstWrite = list.viewport.scrollTop;
@@ -1039,12 +1255,24 @@ public sealed class InteropModuleTests
                 await nextFrame();
                 await nextFrame();
 
-                // Back at its 50px estimate, row 0 leaves room for rows 0 to 4.
-                list.instance.invalidateItemSize('row-0');
-                const afterInvalidation = range();
-
                 list.instance.dispose();
                 list.viewport.remove();
+
+                // Under useCachedMeasurements invalidateItemSize drops a size without notifying at all. Rows of 300,
+                // 30 and 60px there; back at its 50px estimate, row 0 leaves room for rows 0 to 4.
+                const cachedList = mount(20, { useCachedMeasurements: true });
+                cachedList.root.style.height = '2000px';
+                await nextFrame();
+                await nextFrame();
+                cachedList.instance.resizeItem(0, 300);
+                cachedList.instance.resizeItem(1, 30);
+                cachedList.instance.resizeItem(2, 60);
+                cachedList.instance.invalidateItemSize('row-0');
+                const snapshot = cachedList.instance.getSnapshot();
+                const afterInvalidation = `${snapshot.startIndex}-${snapshot.endIndex}`;
+
+                cachedList.instance.dispose();
+                cachedList.viewport.remove();
                 return [measured, insideObserver, afterInvalidation];
             }");
 
@@ -1094,6 +1322,33 @@ public sealed class InteropModuleTests
 
         [JsonPropertyName("row16OffsetAfterTouch")]
         public double Row16OffsetAfterTouch { get; set; }
+    }
+
+    private sealed class RowRenderedAgainSample
+    {
+        [JsonPropertyName("isRow10RenderedAgain")]
+        public bool IsRow10RenderedAgain { get; set; }
+
+        [JsonPropertyName("row10OffsetBefore")]
+        public double Row10OffsetBefore { get; set; }
+
+        [JsonPropertyName("row10OffsetAfter")]
+        public double Row10OffsetAfter { get; set; }
+    }
+
+    private sealed class RowOutOfTheRangeSample
+    {
+        [JsonPropertyName("contentShiftAtInvalidate")]
+        public double ContentShiftAtInvalidate { get; set; }
+
+        [JsonPropertyName("isRow10RenderedAgain")]
+        public bool IsRow10RenderedAgain { get; set; }
+
+        [JsonPropertyName("row10Size")]
+        public double Row10Size { get; set; }
+
+        [JsonPropertyName("row11Offset")]
+        public double Row11Offset { get; set; }
     }
 
     private sealed class RangeSample

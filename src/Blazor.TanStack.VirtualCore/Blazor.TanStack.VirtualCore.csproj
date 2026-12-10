@@ -26,8 +26,20 @@
     <PackageIcon>icon.png</PackageIcon>
     <PackageTags>blazor;virtualization;virtual-scroll;tanstack;variable-height;list;performance</PackageTags>
     <!-- First three parts track the bundled @tanstack/virtual-core release; the fourth is this wrapper's own revision. -->
-    <Version>3.19.11.2</Version>
-    <PackageReleaseNotes>3.19.11.2: rows stay where they are while virtual-core holds a scroll correction, on iOS during a touch or its momentum.
+    <Version>3.20.0</Version>
+    <PackageReleaseNotes>3.20.0: @tanstack/virtual-core 3.19.11 -&gt; 3.20.0, and the items in view stay where they are when an item out of the rendered range changes size.
+
+An item that InvalidateItemSize is called for while it is not rendered keeps its last measured size until it is rendered again. virtual-core 3.20.0 then measures it as a first measurement and corrects the scroll position for it, also while the list is scrolled back up. InvalidateItemSize used to drop that size, which moved the items in view by the difference to the estimate when the item sat above them. Under UseCachedMeasurements it still drops it. Every row rendered in a new element is now handed to virtual-core, also one measured before, so virtual-core watches its size from the moment it is rendered again. Before, such a row was watched only once InvalidateItemSize read it, and growing it on that tap moved a row that spanned the top of the viewport by its growth.
+
+Also from virtual-core:
+- ScrollToIndex with ScrollAlignment.Auto shows the start of an item taller than the viewport, and no longer moves when the item already fills the viewport.
+- ScrollToIndex and ScrollToEnd no longer stop short of a target that moved while they settled.
+- Scroll corrections are held while the mouse wheel moves the list and written when it rests, so rows measured on the way no longer cost wheel events or the reader's place in Safari.
+- A scroll command issued while a correction is held (an iOS touch, or a bounce) writes the correction first, so ScrollToIndex(0) right after a tap that grew a row above the viewport reaches the top.
+- An item measured at exactly its estimate is recorded, so a later resize of it is no longer handled as its first measurement.
+- The onSettled callback 3.20.0 added to the scroll commands is not surfaced yet.
+
+3.19.11.2: rows stay where they are while virtual-core holds a scroll correction, on iOS during a touch or its momentum.
 
 When a row above the viewport is measured at a size other than its estimate, virtual-core corrects the scroll position so the content in view does not move. On iOS it cannot write that correction during a touch or its momentum, nor while the list rubber-bands past an edge, so it holds it and shifts the items it hands out by it until the touch ends. The JS that moves rendered rows placed them from the unshifted measurements: the content jumped under the finger by the held amount, then back once the touch ended. Rows are now placed where virtual-core's items are.
 

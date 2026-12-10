@@ -643,6 +643,16 @@ class AdaptiveVirtualizeInstance {
 					return;
 				}
 				if (key !== undefined && this.measuredKeys.has(key)) {
+					// A row measured before still has to be registered when it is rendered in a new element - again
+					// after it left the range, or replaced. virtual-core takes the first ResizeObserver report of an
+					// element it sees for the first time under a key it holds a size for as a first measurement, which
+					// corrects a size the row changed to while it was out of the range. Registered later, on a tap that
+					// invalidates it, the element would carry that into the growth the tap causes, and a row spanning
+					// the top of the viewport would pull the content by it. For a key with a size held, measureElement
+					// answers from the cache, so this reads no layout.
+					if (this.virtualizer.elementsCache.get(key) !== el) {
+						this.virtualizer.measureElement(el);
+					}
 					return;
 				}
 				this.virtualizer.measureElement(el);
@@ -814,24 +824,28 @@ class AdaptiveVirtualizeInstance {
 	 * A row on screen is measured as it is rendered right now rather than dropped: .NET sends the item
 	 * set ahead of the render that shows the change, and falling back to the estimate there moved every
 	 * row below to where the estimate put them, around a row that had not changed yet. virtual-core's
-	 * ResizeObserver measures the row again the moment its content does change. A row that is not
-	 * rendered has nothing to measure, and under useCachedMeasurements virtual-core never reads a row's
-	 * size, so there the size is dropped and the estimate stands in until it is measured.
+	 * ResizeObserver measures the row again the moment its content does change.
+	 *
+	 * A row that is not rendered keeps the size it was last measured at: dropping it moved the rows in view
+	 * by the difference to the estimate when the row was above them, with no scroll correction. The row is
+	 * registered when it is rendered again, and virtual-core takes its first ResizeObserver report as a first
+	 * measurement and corrects the scroll position for it. Under useCachedMeasurements virtual-core never
+	 * reads a row's size, so there the size is dropped and the estimate stands in until it is measured.
 	 */
 	invalidateItemSize(key) {
-		const row = this.virtualizer.options.useCachedMeasurements
-			? undefined
-			: [...this.rootElement.children]
-				.find(element => element.getAttribute(KEY_ATTRIBUTE) === key && this.indexOfCurrentRow(element) >= 0);
-		if (row) {
-			this.remeasureRow(row, key, this.indexOfCurrentRow(row));
+		if (this.virtualizer.options.useCachedMeasurements) {
+			this.measuredKeys.delete(key);
+			if (this.virtualizer.itemSizeCache instanceof Map) {
+				this.virtualizer.itemSizeCache.delete(key);
+				this.virtualizer.itemSizeCacheVersion++;
+			}
 			return;
 		}
 
-		this.measuredKeys.delete(key);
-		if (this.virtualizer.itemSizeCache instanceof Map) {
-			this.virtualizer.itemSizeCache.delete(key);
-			this.virtualizer.itemSizeCacheVersion++;
+		const row = [...this.rootElement.children]
+			.find(element => element.getAttribute(KEY_ATTRIBUTE) === key && this.indexOfCurrentRow(element) >= 0);
+		if (row) {
+			this.remeasureRow(row, key, this.indexOfCurrentRow(row));
 		}
 	}
 

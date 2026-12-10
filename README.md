@@ -166,7 +166,7 @@ Holding the trailing side instead means a reversal is never worse than a symmetr
 
 It is a plain `Func<Task>` rather than an `EventCallback` on purpose: `EventCallback` calls `StateHasChanged` on the receiver after the handler returns, which on a page with a debounced search input re-renders the bound input with a stale value and clobbers in-flight keystrokes.
 
-## Coverage vs. @tanstack/virtual-core 3.19.11
+## Coverage vs. @tanstack/virtual-core 3.20.0
 
 **Complete.** Every `VirtualizerOptions` member is reachable, and every `Virtualizer` member that means something to a .NET caller is surfaced.
 
@@ -178,7 +178,7 @@ It is a plain `Func<Task>` rather than an `EventCallback` on purpose: `EventCall
 
 **Supplied by the component** (11), because virtual-core requires them as functions called on every scroll frame - marshalling them to .NET would mean an interop round-trip per frame: `count` (from `Items`), `estimateSize` (`ItemSizeEstimator` / `EstimatedItemSize`), `getItemKey` (`ItemKeyExtractor`), `measureElement`, `onChange`, and the scroll-source trio `getScrollElement` / `observeElementOffset` / `observeElementRect` / `scrollToFn` - which `UseWindowScroller` switches between the element and window variants (`observeWindowOffset`, `observeWindowRect`, `windowScroll`).
 
-**Methods:** `ScrollToIndex`, `ScrollToOffset`, `ScrollToEnd`, `ScrollBy`, `ScrollToTop`, `CancelScroll`, `ResizeItem`, `Measure`, `GetTotalSize`, `GetVirtualIndexes`, `GetOffsetForIndex`, `GetVirtualItemForOffset`, `GetDistanceFromEnd`, `GetSnapshot` (scroll offset, total size, `isScrolling`, `isAtEnd`, direction and the rendered range), `TakeSnapshot`, plus `InvalidateItemSize` - which has no upstream equivalent; it measures a rendered item again by reading it, and evicts any other item's key from the measurement cache.
+**Methods:** `ScrollToIndex`, `ScrollToOffset`, `ScrollToEnd`, `ScrollBy`, `ScrollToTop`, `CancelScroll`, `ResizeItem`, `Measure`, `GetTotalSize`, `GetVirtualIndexes`, `GetOffsetForIndex`, `GetVirtualItemForOffset`, `GetDistanceFromEnd`, `GetSnapshot` (scroll offset, total size, `isScrolling`, `isAtEnd`, direction and the rendered range), `TakeSnapshot`, plus `InvalidateItemSize` - which has no upstream equivalent; it measures a rendered item again by reading it, and leaves an item that is not rendered at its last measured size until it is rendered again, when virtual-core measures it and corrects the scroll position for it (under `UseCachedMeasurements` it drops that size instead). The `onSettled` callback that 3.20.0 added to `scrollToOffset`, `scrollToIndex`, `scrollBy` and `scrollToEnd` is not surfaced yet.
 
 **Deliberately not surfaced:** virtual-core's internal plumbing - `elementsCache`, `targetWindow`, `updateDeps`, `calculateRange`, `indexFromElement`, `shouldAdjustScrollPositionOnItemSizeChange`, `scrollAdjustments`, `setOptions` (driven by the `Options` parameter) and the raw `options` / `measurementsCache` / `itemSizeCache` fields, which `GetSnapshot` and `TakeSnapshot` expose in a typed form instead.
 
@@ -188,7 +188,7 @@ Coverage is measured against virtual-core's published `dist/esm/index.d.ts` - th
 
 ## A note on upstream internals
 
-The interop calls the underscore-prefixed `_willUpdate()` and `_didMount()` (the contract every upstream framework adapter uses), and reads and writes `itemSizeCache` directly (declared public in the `.d.ts`, but paired with a `private itemSizeCacheVersion` and a `private pendingMin` that it has to bump and reset with it). They are what make measurement-cache preservation across an item-set change possible, and virtual-core exposes no public equivalent: a public way to forget or set one item's size is proposed in https://github.com/TanStack/virtual/discussions/1362.
+The interop calls the underscore-prefixed `_willUpdate()` and `_didMount()` (the contract every upstream framework adapter uses), and reads and writes `itemSizeCache` directly (declared public in the `.d.ts`, but paired with a `private itemSizeCacheVersion` and a `private pendingMin` that it has to bump and reset with it). They are what make measurement-cache preservation across an item-set change possible, and virtual-core exposes no public equivalent: a public way to forget or set one item's size is proposed in https://github.com/TanStack/virtual/discussions/1362. Since 3.20.0 virtual-core treats a row rendered again as a first measurement (https://github.com/TanStack/virtual/pull/1437), so `InvalidateItemSize` no longer writes to the cache, except under `UseCachedMeasurements`.
 
 This is a real coupling: a virtual-core release could change them without it being a documented breaking change. It is why the package pins an exact version rather than floating, and why every version bump re-verifies those three members before shipping.
 
@@ -204,14 +204,14 @@ Behaviour that belongs in virtual-core is carried here only until the upstream f
 
 | | |
 |---|---|
-| Version | @tanstack/virtual-core 3.19.11 |
+| Version | @tanstack/virtual-core 3.20.0 |
 | File | `wwwroot/tanstack-virtual-core.js` |
-| Source | jsDelivr rollup bundle of npm `@tanstack/virtual-core@3.19.11` (`+esm`) |
-| SHA-256 | `a293372e09c2a90fb1d5d275e5ccd4ded1c65e1e78f3157ee1cce4b2a2e6b995` |
+| Source | jsDelivr rollup bundle of npm `@tanstack/virtual-core@3.20.0` (`+esm`) |
+| SHA-256 | `fe45dbc0170ca5b44590b3d71dc89383918639c883b4446d31a1246be54d9258` |
 
 ⚠️ **Deliberately the bundled build, not the npm tarball's `dist/esm/index.js`.**
 
-That file is not self-contained - it imports `./lazy-measurements.js` and `./utils.js` as siblings. Vendoring it alone gives a module that fetches fine and then fails to evaluate, and Blazor's fingerprinted import map turns the missing sibling into a confusing `Failed to fetch dynamically imported module` naming the *outer* module. The jsDelivr bundle is a single self-contained ESM file built from that same npm release, with the source stated in its own header. Its private-API surface (`_willUpdate`, `_didMount`, `itemSizeCache`, `itemSizeCacheVersion`) is re-verified on every bump.
+That file is not self-contained - it imports `./lazy-measurements.js` and `./utils.js` as siblings. Vendoring it alone gives a module that fetches fine and then fails to evaluate, and Blazor's fingerprinted import map turns the missing sibling into a confusing `Failed to fetch dynamically imported module` naming the *outer* module. The jsDelivr bundle is a single self-contained ESM file built from that same npm release, with the source stated in its own header. Its private-API surface (`_willUpdate`, `_didMount`, `itemSizeCache`, `itemSizeCacheVersion`, `pendingMin`) is re-verified on every bump.
 
 ## License
 
